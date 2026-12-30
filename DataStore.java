@@ -1,12 +1,20 @@
+import java.io.File;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.DriverManager;
+import java.sql.DriverPropertyInfo;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
+import java.util.logging.Logger;
 
 public class DataStore {
 
@@ -16,16 +24,98 @@ public class DataStore {
     private static final String DB_USER = "root";
     private static final String DB_PASSWORD = "";
 
-    public static Connection getConnection() throws SQLException {
-        try {
-            Class.forName("com.mysql.cj.jdbc.Driver");
-        } catch (ClassNotFoundException e) {
-            throw new SQLException(
-                    "Driver MySQL (mysql-connector-j) tidak ditemukan di classpath.",
-                    e
-            );
+    private static boolean driverLoaded = false;
+
+    public static synchronized Connection getConnection() throws SQLException {
+        if (!driverLoaded) {
+            try {
+                Class.forName("com.mysql.cj.jdbc.Driver");
+                driverLoaded = true;
+            } catch (ClassNotFoundException e) {
+                loadDriverFromLib();
+            }
         }
         return DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD);
+    }
+
+    private static void loadDriverFromLib() throws SQLException {
+        File jarFile = findConnectorJar();
+        if (jarFile == null) {
+            throw new SQLException(
+                    "Driver MySQL (mysql-connector-j) tidak ditemukan di classpath maupun folder lib/."
+            );
+        }
+        try {
+            URLClassLoader loader = new URLClassLoader(
+                    new URL[] { jarFile.toURI().toURL() },
+                    DataStore.class.getClassLoader()
+            );
+            Driver driver = (Driver) Class.forName("com.mysql.cj.jdbc.Driver", true, loader)
+                    .getDeclaredConstructor()
+                    .newInstance();
+            DriverManager.registerDriver(new DriverShim(driver));
+            driverLoaded = true;
+        } catch (Exception ex) {
+            throw new SQLException(
+                    "Gagal memuat driver MySQL dari " + jarFile.getPath() + ": " + ex.getMessage(),
+                    ex
+            );
+        }
+    }
+
+    private static File findConnectorJar() {
+        File[] searchDirs = { new File("lib"), new File(".") };
+        for (File dir : searchDirs) {
+            File[] files = dir.listFiles((d, name) ->
+                    name.toLowerCase().contains("mysql-connector") && name.toLowerCase().endsWith(".jar"));
+            if (files != null && files.length > 0) {
+                return files[0];
+            }
+        }
+        return null;
+    }
+
+    private static class DriverShim implements Driver {
+        private final Driver driver;
+
+        DriverShim(Driver driver) {
+            this.driver = driver;
+        }
+
+        @Override
+        public boolean acceptsURL(String url) throws SQLException {
+            return driver.acceptsURL(url);
+        }
+
+        @Override
+        public Connection connect(String url, Properties info) throws SQLException {
+            return driver.connect(url, info);
+        }
+
+        @Override
+        public int getMajorVersion() {
+            return driver.getMajorVersion();
+        }
+
+        @Override
+        public int getMinorVersion() {
+            return driver.getMinorVersion();
+        }
+
+        @Override
+        public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) throws SQLException {
+            return driver.getPropertyInfo(url, info);
+        }
+
+        @Override
+        public boolean jdbcCompliant() {
+            return driver.jdbcCompliant();
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            return driver.getParentLogger();
+        }
     }
 
     public static class RowData {
